@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { width:100%; height:100%; overflow:hidden; background:transparent; }
+#c { display:block; width:100%; height:100%; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ═══════════════════════════════════════════════════════════════════
+// SELF-CONTAINED 3D ARROW — WebGL with Canvas2D fallback
+// No external resources needed. Pure inline JS.
+// ═══════════════════════════════════════════════════════════════════
+const canvas = document.getElementById('c');
+
+function resize() {
+  canvas.width  = window.innerWidth  || 200;
+  canvas.height = window.innerHeight || 200;
+}
+resize();
+window.addEventListener('resize', resize);
+
+let targetY   = 0;   // target Y rotation in radians
+let currentY  = 0;   // interpolated Y rotation
+let pulseActive = false;
+
+// ── API exposed to Flutter ───────────────────────────────────────
+window.setDirection = function(degrees) {
+  targetY = degrees * Math.PI / 180.0;
+};
+window.setPulse = function(active) {
+  pulseActive = !!active;
+};
+
+function lerpAngle(a, b, t) {
+  let d = b - a;
+  while (d >  Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+// ── Try WebGL ────────────────────────────────────────────────────
+const gl = canvas.getContext('webgl', { alpha: true, antialias: true, premultipliedAlpha: false });
+gl ? initWebGL() : initCanvas2D();
+
+// ════════════════════════════════════════════════════════════════
+// WEBGL RENDERER
+// ════════════════════════════════════════════════════════════════
+function initWebGL() {
+  const VS = `
+attribute vec3 aPos;
+attribute vec3 aNorm;
+uniform mat4 uMVP;
+uniform mat3 uNM;
+varying vec3 vN;
+varying vec3 vP;
+void main(){
+  vN = normalize(uNM * aNorm);
+  vP = aPos;
+  gl_Position = uMVP * vec4(aPos,1.0);
+}`;
+  const FS = `
+precision mediump float;
+varying vec3 vN;
+varying vec3 vP;
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uPulse;
+void main(){
+  vec3 n = normalize(vN);
+  // Key light (top-front-right)
+  vec3 L1 = normalize(vec3(0.5, 1.0, 0.8));
+  float d1 = max(dot(n,L1),0.0)*0.65;
+  // Fill light (left)
+  vec3 L2 = normalize(vec3(-1.0, 0.3, 0.2));
+  float d2 = max(dot(n,L2),0.0)*0.2;
+  // Rim light (back)
+  vec3 L3 = normalize(vec3(0.0,-0.5,-1.0));
+  float d3 = max(dot(n,L3),0.0)*0.15;
+  float amb = 0.30;
+  float lit = amb + d1 + d2 + d3;
+  // Rim glow effect
+  float rim = pow(1.0-max(dot(n,vec3(0,0,1)),0.0),3.0)*0.5;
+  vec3 col = uColor*lit + vec3(0.0,0.8,1.0)*rim;
+  // Pulse emission
+  if(uPulse>0.5){ col += uColor*0.25*(0.5+0.5*sin(uTime*5.0)); }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+  function mkShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, mkShader(gl.VERTEX_SHADER, VS));
+  gl.attachShader(prog, mkShader(gl.FRAGMENT_SHADER, FS));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const geo = buildArrow3D();
+
+  function mkBuf(type, data) {
+    const b = gl.createBuffer();
+    gl.bindBuffer(type, b);
+    gl.bufferData(type, data, gl.STATIC_DRAW);
+    return b;
+  }
+  const pBuf = mkBuf(gl.ARRAY_BUFFER, new Float32Array(geo.positions));
+  const nBuf = mkBuf(gl.ARRAY_BUFFER, new Float32Array(geo.normals));
+  const iBuf = mkBuf(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(geo.indices));
+
+  const aPos  = gl.getAttribLocation(prog, 'aPos');
+  const aNorm = gl.getAttribLocation(prog, 'aNorm');
+  const uMVP  = gl.getUniformLocation(prog, 'uMVP');
+  const uNM   = gl.getUniformLocation(prog, 'uNM');
+  const uCol  = gl.getUniformLocation(prog, 'uColor');
+  const uTime = gl.getUniformLocation(prog, 'uTime');
+  const uPulse= gl.getUniformLocation(prog, 'uPulse');
+
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+  gl.clearColor(0,0,0,0);
+
+  // ── Matrix math ──────────────────────────────────────────────
+  function ident() { return [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]; }
+
+  function perspective(fov, asp, n, f) {
+    const t = Math.tan(fov/2), nf = 1/(n-f);
+    return [1/(t*asp),0,0,0, 0,1/t,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0];
+  }
+
+  function lookAt(ex,ey,ez,cx,cy,cz) {
+    let fx=cx-ex,fy=cy-ey,fz=cz-ez;
+    let fl=Math.hypot(fx,fy,fz); fx/=fl;fy/=fl;fz/=fl;
+    let sx=fy*0-fz*1,sy=fz*0-fx*0,sz=fx*1-fy*0;
+    let sl=Math.hypot(sx,sy,sz); sx/=sl;sy/=sl;sz/=sl;
+    let ux=sy*fz-sz*fy,uy=sz*fx-sx*fz,uz=sx*fy-sy*fx;
+    return [sx,ux,-fx,0,sy,uy,-fy,0,sz,uz,-fz,0,
+            -(sx*ex+sy*ey+sz*ez),-(ux*ex+uy*ey+uz*ez),fx*ex+fy*ey+fz*ez,1];
+  }
+
+  function rotY(a) {
+    const c=Math.cos(a),s=Math.sin(a);
+    return [c,0,s,0,0,1,0,0,-s,0,c,0,0,0,0,1];
+  }
+
+  function mul4(a,b) {
+    const r=[];
+    for(let i=0;i<4;i++) for(let j=0;j<4;j++){
+      r[i*4+j]=0; for(let k=0;k<4;k++) r[i*4+j]+=a[i*4+k]*b[k*4+j];
+    }
+    return r;
+  }
+
+  function transpose4(m) {
+    return [m[0],m[4],m[8],m[12],m[1],m[5],m[9],m[13],
+            m[2],m[6],m[10],m[14],m[3],m[7],m[11],m[15]];
+  }
+
+  // Normal matrix = upper-left 3x3 of model (for uniform rotation, same as model)
+  function normalMat(m) {
+    return [m[0],m[1],m[2],m[4],m[5],m[6],m[8],m[9],m[10]];
+  }
+
+  const proj = perspective(0.72, 1.0, 0.05, 50);
+  const view = lookAt(0, 0.9, 3.2,  0, 0, 0);
+  const pv   = mul4(proj, view);
+
+  function render(ts) {
+    requestAnimationFrame(render);
+    const t = ts * 0.001;
+    currentY = lerpAngle(currentY, targetY, 0.10);
+
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const bob   = Math.sin(t * 1.8) * 0.06;
+    const model = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,bob,0,1]; // translate bob
+    const rot   = rotY(currentY);
+    const M     = mul4(model, rot);
+    const mvp   = mul4(pv, M);
+
+    gl.uniformMatrix4fv(uMVP, false, transpose4(mvp));
+    gl.uniformMatrix3fv(uNM,  false, normalMat(rot)); // rotation-only normal mat
+
+    gl.uniform3fv(uCol,  [0.0, 0.76, 0.80]);  // #00C2CB
+    gl.uniform1f(uTime,  t);
+    gl.uniform1f(uPulse, pulseActive ? 1.0 : 0.0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, pBuf);
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, nBuf);
+    gl.enableVertexAttribArray(aNorm);
+    gl.vertexAttribPointer(aNorm, 3, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iBuf);
+    gl.drawElements(gl.TRIANGLES, geo.indices.length, gl.UNSIGNED_SHORT, 0);
+  }
+  requestAnimationFrame(render);
+}
+
+// ── Build extruded 3D arrow (forward = +Z) ───────────────────────
+function buildArrow3D() {
+  const P=[], N=[], I=[];
+
+  function face4(p0,p1,p2,p3, nx,ny,nz) {
+    const b=P.length/3;
+    [p0,p1,p2,p3].forEach(p=>{P.push(...p);N.push(nx,ny,nz);});
+    I.push(b,b+1,b+2,b,b+2,b+3);
+  }
+  function face3(p0,p1,p2, nx,ny,nz) {
+    const b=P.length/3;
+    [p0,p1,p2].forEach(p=>{P.push(...p);N.push(nx,ny,nz);});
+    I.push(b,b+1,b+2);
+  }
+
+  // ── Shaft: thin rectangle, running along +Z ─────────────────
+  const W=0.13,H=0.13,Z0=-0.72,Z1=0.15;
+  face4([-W,-H,Z0],[ W,-H,Z0],[ W,-H,Z1],[-W,-H,Z1],  0,-1,0); // bottom
+  face4([-W, H,Z1],[ W, H,Z1],[ W, H,Z0],[-W, H,Z0],  0, 1,0); // top
+  face4([-W,-H,Z1],[-W,-H,Z0],[-W, H,Z0],[-W, H,Z1], -1, 0,0); // left
+  face4([ W,-H,Z0],[ W,-H,Z1],[ W, H,Z1],[ W, H,Z0],  1, 0,0); // right
+  face4([-W,-H,Z1],[ W,-H,Z1],[ W, H,Z1],[-W, H,Z1],  0, 0,1); // front
+  face4([ W,-H,Z0],[-W,-H,Z0],[-W, H,Z0],[ W, H,Z0],  0, 0,-1); // back
+
+  // ── Arrowhead: flat triangular prism, tip at +Z ─────────────
+  const AW=0.40, AH=0.30, AZ0=0.15, AZ1=0.78;
+  // tip at (0, AH, AZ1), base corners at (±AW, -AH, AZ0)
+  const TIP   = [0,  AH, AZ1];
+  const BL    = [-AW,-AH, AZ0];
+  const BR    = [ AW,-AH, AZ0];
+  const TL    = [-AW,-AH, AZ1];  // left at tip-z
+  const TR    = [ AW,-AH, AZ1];  // right at tip-z
+
+  // Front face (tip side)
+  face3(TIP, TR, TL,  0, 0.6, 0.8);
+  // Back base face
+  face3(TIP, BL, BR,  0, 0.3,-0.95);
+  // Left slanted face
+  face4(TIP, TL, BL, TIP,  -0.85, 0.15, 0.3);  // reuse TIP to close
+  face3(TIP, TL, BL,  -0.85, 0.15, 0.3);
+  // Right slanted face
+  face3(TIP, BR, TR,   0.85, 0.15, 0.3);
+  // Bottom face
+  face4(BL, BR, TR, TL,  0,-1,0);
+
+  return { positions: P, normals: N, indices: I };
+}
+
+// ════════════════════════════════════════════════════════════════
+// CANVAS 2D FALLBACK
+// ════════════════════════════════════════════════════════════════
+function initCanvas2D() {
+  const ctx = canvas.getContext('2d');
+
+  function draw(ts) {
+    requestAnimationFrame(draw);
+    const t = ts * 0.001;
+    const w = canvas.width, h = canvas.height;
+    ctx.clearRect(0,0,w,h);
+
+    currentY = lerpAngle(currentY, targetY, 0.10);
+
+    const s     = Math.min(w, h) * 0.36;
+    const bob   = Math.sin(t * 1.8) * 5;
+    const pulse = pulseActive ? 1 + Math.sin(t*5)*0.07 : 1;
+
+    ctx.save();
+    ctx.translate(w/2, h/2 + bob);
+    ctx.rotate(currentY);
+    ctx.scale(pulse, pulse);
+
+    // Outer glow
+    ctx.shadowColor = '#00C2CB';
+    ctx.shadowBlur  = 36;
+
+    // Gradient body
+    const g = ctx.createLinearGradient(0, -s, 0, s*0.7);
+    g.addColorStop(0,   '#40EEFF');
+    g.addColorStop(0.35,'#00C2CB');
+    g.addColorStop(1,   '#006878');
+    ctx.fillStyle   = g;
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth   = s*0.03;
+
+    // Arrow silhouette
+    ctx.beginPath();
+    ctx.moveTo(0,         -s*1.0);       // tip
+    ctx.lineTo( s*0.55,   -s*0.12);      // R shoulder outer
+    ctx.lineTo( s*0.22,   -s*0.12);      // R shoulder inner
+    ctx.lineTo( s*0.22,    s*0.70);      // R bottom
+    ctx.lineTo(-s*0.22,    s*0.70);      // L bottom
+    ctx.lineTo(-s*0.22,   -s*0.12);      // L shoulder inner
+    ctx.lineTo(-s*0.55,   -s*0.12);      // L shoulder outer
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner specular highlight
+    ctx.shadowBlur = 0;
+    const hl = ctx.createLinearGradient(-s*0.1,-s*0.85,s*0.05,-s*0.1);
+    hl.addColorStop(0,'rgba(255,255,255,0.42)');
+    hl.addColorStop(1,'rgba(255,255,255,0.0)');
+    ctx.fillStyle = hl;
+    ctx.beginPath();
+    ctx.moveTo(0,        -s*0.88);
+    ctx.lineTo( s*0.14,  -s*0.2);
+    ctx.lineTo(-s*0.06,  -s*0.2);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3D depth illusion — darker side shading
+    const shade = ctx.createLinearGradient(-s*0.55, 0, s*0.55, 0);
+    shade.addColorStop(0,   'rgba(0,0,40,0.22)');
+    shade.addColorStop(0.3, 'rgba(0,0,0,0)');
+    shade.addColorStop(0.7, 'rgba(0,0,0,0)');
+    shade.addColorStop(1,   'rgba(0,0,40,0.22)');
+    ctx.fillStyle = shade;
+    ctx.beginPath();
+    ctx.moveTo(0,         -s*1.0);
+    ctx.lineTo( s*0.55,   -s*0.12);
+    ctx.lineTo( s*0.22,   -s*0.12);
+    ctx.lineTo( s*0.22,    s*0.70);
+    ctx.lineTo(-s*0.22,    s*0.70);
+    ctx.lineTo(-s*0.22,   -s*0.12);
+    ctx.lineTo(-s*0.55,   -s*0.12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+  requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
