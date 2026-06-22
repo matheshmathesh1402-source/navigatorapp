@@ -1,16 +1,7 @@
-# navigatorapp
+# Navigator App
 
-A new Flutter project.
+Navigator App is a Flutter-based offline navigation application that helps users navigate to previously recorded locations without requiring an internet connection. The application combines QR code technology, camera preview, motion sensing, and 3D directional guidance to provide an intuitive navigation experience.
 
-## Getting Started
+Key features include route recording, QR code generation and scanning, voice-guided navigation, and real-time directional assistance using mobile sensors. The app uses the device accelerometer and motion sensors to track user movement and provide navigation instructions such as "Go Straight", "Turn Left", "Turn Right", and "You Have Reached Your Destination".
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://docs.flutter.dev/cookbook)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Built with Flutter and Dart, the application focuses on offline accessibility, efficient navigation, and a seamless user experience across multiple platforms.
